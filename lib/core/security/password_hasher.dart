@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 
+/// PBKDF2-HMAC-SHA256 password hashing (RFC 8018) with a per-user random
+/// salt. Verification is constant-time on the derived key so local account
+/// checks do not leak the hash through timing.
 class PasswordHasher {
   static const int iterations = 120000;
   static const int saltLength = 16;
@@ -21,7 +24,15 @@ class PasswordHasher {
     final output = <int>[];
     var blockIndex = 1;
     while (output.length < derivedKeyLength) {
-      final first = hmac.convert([...salt, (blockIndex >> 24) & 0xff, (blockIndex >> 16) & 0xff, (blockIndex >> 8) & 0xff, blockIndex & 0xff]).bytes;
+      final first = hmac
+          .convert([
+            ...salt,
+            (blockIndex >> 24) & 0xff,
+            (blockIndex >> 16) & 0xff,
+            (blockIndex >> 8) & 0xff,
+            blockIndex & 0xff,
+          ])
+          .bytes;
       var u = first;
       final t = List<int>.from(first);
       for (var i = 1; i < iterations; i++) {

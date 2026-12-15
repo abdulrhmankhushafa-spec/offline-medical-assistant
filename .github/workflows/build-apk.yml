@@ -34,6 +34,8 @@ jobs:
           cp -r test /tmp/offline_medical_assistant_android/test
           mkdir -p /tmp/offline_medical_assistant_android/assets/models
           if [ -d assets/models ]; then cp -r assets/models/. /tmp/offline_medical_assistant_android/assets/models/; fi
+          mkdir -p /tmp/offline_medical_assistant_android/assets/knowledge
+          if [ -d assets/knowledge ]; then cp -r assets/knowledge/. /tmp/offline_medical_assistant_android/assets/knowledge/; fi
 
       - name: Resolve dependencies
         working-directory: /tmp/offline_medical_assistant_android
@@ -54,12 +56,9 @@ jobs:
           sed -i 's/minSdkVersion 24/minSdkVersion 28/g' /tmp/offline_medical_assistant_android/android/app/build.gradle.kts || true
           sed -i 's/minSdk = 24/minSdk = 28/g' /tmp/offline_medical_assistant_android/android/app/build.gradle.kts || true
 
-
       - name: Build release APK
         working-directory: /tmp/offline_medical_assistant_android
         run: flutter build apk --release
-
-
 
       - name: Collect APK
         run: |

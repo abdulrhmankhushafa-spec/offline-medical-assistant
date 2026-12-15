@@ -1,13 +1,24 @@
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
+/// SQLite bootstrap: schema creation, FTS5 detection and small helpers used
+/// by every layer of the app.
+///
+/// Performance notes:
+/// * WAL journaling keeps readers unblocked while the chat writes messages.
+/// * FTS5 availability is detected once and cached in memory instead of
+///   probing the database on every search.
+/// * `app_flags` exists unconditionally so seed/dedup markers are reliable.
 class DatabaseHelper {
   DatabaseHelper._();
   static final DatabaseHelper instance = DatabaseHelper._();
+
   Database? _db;
+  bool? _fts5Cache;
 
   Future<Database> get database async {
-    if (_db != null) return _db!;
+    final existing = _db;
+    if (existing != null && existing.isOpen) return existing;
     _db = await _open();
     return _db!;
   }
@@ -20,6 +31,13 @@ class DatabaseHelper {
       version: 1,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+        // WAL allows the UI to read history while a write is in flight.
+        try {
+          await db.execute('PRAGMA journal_mode = WAL');
+          await db.execute('PRAGMA synchronous = NORMAL');
+        } catch (_) {
+          // Not all builds expose WAL; defaults remain safe.
+        }
       },
       onCreate: (db, version) async {
         await _createSchema(db);
@@ -47,7 +65,9 @@ class DatabaseHelper {
         FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
       )
     ''');
-    await db.execute('CREATE INDEX idx_messages_conversation ON messages(conversation_id, timestamp)');
+    await db.execute(
+      'CREATE INDEX idx_messages_conversation ON messages(conversation_id, timestamp)',
+    );
 
     await db.execute('''
       CREATE TABLE medical_knowledge (
@@ -57,9 +77,20 @@ class DatabaseHelper {
         added_date TEXT NOT NULL
       )
     ''');
+    await db.execute(
+      'CREATE INDEX idx_knowledge_source ON medical_knowledge(source_name)',
+    );
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_flags (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
 
     // FTS5 is attempted exactly as required. If a device SQLite build does not
     // expose FTS5, the app keeps a LIKE fallback so it remains usable.
+    var fts5 = false;
     try {
       await db.execute('''
         CREATE VIRTUAL TABLE medical_knowledge_fts USING fts5(
@@ -90,12 +121,18 @@ class DatabaseHelper {
           VALUES (new.rowid, new.content_chunk, new.source_name);
         END
       ''');
-      await db.execute("INSERT INTO medical_knowledge_fts(medical_knowledge_fts) VALUES ('rebuild')");
+      await db.execute(
+        "INSERT INTO medical_knowledge_fts(medical_knowledge_fts) VALUES ('rebuild')",
+      );
+      fts5 = true;
     } catch (_) {
-      // Fallback marker table. RetrievalService detects FTS5 availability.
-      await db.execute('CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-      await db.insert('app_flags', {'key': 'fts5_available', 'value': '0'});
+      fts5 = false;
     }
+    await db.insert(
+      'app_flags',
+      {'key': 'fts5_available', 'value': fts5 ? '1' : '0'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
 
     await db.execute('''
       CREATE TABLE embeddings (
@@ -141,18 +178,44 @@ class DatabaseHelper {
   }
 
   Future<bool> isFts5Available() async {
+    final cached = _fts5Cache;
+    if (cached != null) return cached;
     final db = await database;
     try {
       await db.rawQuery('SELECT rowid FROM medical_knowledge_fts LIMIT 1');
-      return true;
+      _fts5Cache = true;
     } catch (_) {
-      return false;
+      _fts5Cache = false;
     }
+    return _fts5Cache!;
+  }
+
+  Future<String?> getFlag(String key) async {
+    final db = await database;
+    final rows = await db.query(
+      'app_flags',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
+
+  Future<void> setFlag(String key, String value) async {
+    final db = await database;
+    await db.insert(
+      'app_flags',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   Future<void> close() async {
     final db = _db;
     _db = null;
+    _fts5Cache = null;
     await db?.close();
   }
 }
